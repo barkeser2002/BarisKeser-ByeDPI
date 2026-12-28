@@ -21,3 +21,7 @@ local.properties
 *.keystore
 *.b64
 keystore.properties
+
+# Windows app build output
+/windows/src/bin/
+/windows/src/obj/

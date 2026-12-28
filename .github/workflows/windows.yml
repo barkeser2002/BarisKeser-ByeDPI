@@ -1,0 +1,102 @@
+name: Windows
+
+on:
+  pull_request:
+    branches: [ master ]
+    paths:
+      - 'windows/**'
+      - 'app/src/main/cpp/byedpi'
+      - '.github/workflows/windows.yml'
+  push:
+    tags: [ 'win-v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/win-v* ]]; then
+            V="${GITHUB_REF#refs/tags/win-v}"
+          else
+            V="$(grep -oP '(?<=<Version>)[^<]+' windows/src/ByeDPI.csproj)"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Windows version: $V"
+
+      - name: Set up MSYS2 (MinGW-w64 GCC)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            make
+            mingw-w64-ucrt-x86_64-gcc
+
+      - name: Build engine (ciadpi.exe)
+        shell: msys2 {0}
+        working-directory: app/src/main/cpp/byedpi
+        run: |
+          make clean || true
+          make windows CC=gcc WIN_LDFLAGS="-lws2_32 -lmswsock -static -s"
+          ./ciadpi.exe --version
+
+      - name: Build app (ByeDPI.exe)
+        shell: bash
+        run: dotnet build windows/src/ByeDPI.csproj -c Release -nologo -p:Version=${{ steps.ver.outputs.version }}
+
+      - name: Package
+        id: pkg
+        shell: bash
+        run: |
+          V="${{ steps.ver.outputs.version }}"
+          OUT="ByeDPI-Windows-$V"
+          mkdir -p "dist/$OUT"
+          cp windows/src/bin/Release/net48/ByeDPI.exe "dist/$OUT/"
+          cp app/src/main/cpp/byedpi/ciadpi.exe "dist/$OUT/"
+          cp windows/README.txt "dist/$OUT/README.txt"
+          cp app/src/main/cpp/byedpi/LICENSE "dist/$OUT/LICENSE-byedpi.txt"
+          cp LICENSE "dist/$OUT/LICENSE.txt" 2>/dev/null || true
+          (cd dist && 7z a -tzip "$OUT.zip" "$OUT" > /dev/null)
+          (cd dist && sha256sum "$OUT.zip" > "$OUT.zip.sha256")
+          echo "zip=dist/$OUT.zip" >> "$GITHUB_OUTPUT"
+          echo "name=$OUT" >> "$GITHUB_OUTPUT"
+          ls -la dist
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.name }}
+          path: dist/*.zip*
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/win-v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          V="${{ steps.ver.outputs.version }}"
+          cat > notes.md <<EOF
+          ByeDPI for Windows $V
+
+          **TR:** ZIP'i indirip bir klasöre çıkarın ve ByeDPI.exe'yi çalıştırın. Bağlan'a basınca Windows proxy ayarı otomatik yapılır; Bağlantıyı kes ya da Çıkış eski ayarı geri getirir. Kurulum ve yönetici izni gerekmez.
+
+          **EN:** Download the ZIP, extract it to a folder and run ByeDPI.exe. Connect sets the Windows proxy automatically; Disconnect or Exit puts the old setting back. No installer and no admin rights needed.
+
+          - Windows 10 / 11, x64
+          - Engine: ByeDPI (ciadpi) $(app/src/main/cpp/byedpi/ciadpi.exe --version)
+          EOF
+          gh release create "$TAG" ${{ steps.pkg.outputs.zip }} ${{ steps.pkg.outputs.zip }}.sha256 \
+            --title "ByeDPI Windows $V" --notes-file notes.md --latest=false
