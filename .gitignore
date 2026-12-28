@@ -25,3 +25,4 @@ keystore.properties
 # Windows app build output
 /windows/src/bin/
 /windows/src/obj/
+/windows/src/ciadpi.exe

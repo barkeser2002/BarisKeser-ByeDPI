@@ -78,7 +78,10 @@ namespace ByeDPI.Windows
             return (s.Flags & Native.PROXY_TYPE_PROXY) != 0 && s.Server == ServerString(port);
         }
 
-        public static string ServerString(int port) => "socks=127.0.0.1:" + port;
+        // HTTP(S) apps send CONNECT with the host name, so DNS is resolved by us over DoH.
+        // socks= covers apps that only speak SOCKS.
+        public static string ServerString(int port) =>
+            "http=127.0.0.1:" + port + ";https=127.0.0.1:" + port + ";socks=127.0.0.1:" + port;
 
         public static bool Apply(int port)
         {

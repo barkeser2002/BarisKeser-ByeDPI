@@ -10,23 +10,37 @@ namespace ByeDPI.Windows
     /// <summary>Settings stored as key=value lines in %APPDATA%\ByeDPI\settings.ini.</summary>
     internal sealed class AppSettings
     {
+        public const int AutoPreset = -2;
+        public const int CustomPreset = -1;
+
         public static readonly string Dir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ByeDPI");
         private static readonly string FilePath = Path.Combine(Dir, "settings.ini");
 
-        public int Preset = 0;            // index into Presets.All, or -1 for custom
+        public int Preset = AutoPreset;   // AutoPreset, CustomPreset, or an index into Presets.All
         public string CustomArgs = Presets.All[0].Args;
+        public string AutoArgs = "";      // strategy found by the automatic scan
+        public string AutoName = "";
         public int Port = 1080;
         public bool SetSystemProxy = true;
-        public bool AutoConnect = false;
+        public bool UseDoh = true;
+        public bool AutoConnect = true;
         public bool CloseToTray = true;
+        public bool FirstRunDone = false;
 
         // Proxy settings saved before we changed them. Kept on disk so a crash can be undone.
         public bool ProxySaved = false;
-        public int SavedPort = 0;
         public ProxySnapshot Saved = new ProxySnapshot();
 
-        public string Args => Preset >= 0 && Preset < Presets.All.Length ? Presets.All[Preset].Args : CustomArgs;
+        public string Args
+        {
+            get
+            {
+                if (Preset == AutoPreset) return string.IsNullOrWhiteSpace(AutoArgs) ? Presets.All[0].Args : AutoArgs;
+                if (Preset == CustomPreset) return CustomArgs;
+                return Presets.All[Preset].Args;
+            }
+        }
 
         public static AppSettings Load()
         {
@@ -41,15 +55,18 @@ namespace ByeDPI.Windows
                     if (eq > 0) d[line.Substring(0, eq).Trim()] = line.Substring(eq + 1);
                 }
                 s.Preset = Int(d, "preset", s.Preset);
-                if (s.Preset < -1 || s.Preset >= Presets.All.Length) s.Preset = 0;
+                if (s.Preset < AutoPreset || s.Preset >= Presets.All.Length) s.Preset = AutoPreset;
                 s.CustomArgs = Str(d, "custom_args", s.CustomArgs);
+                s.AutoArgs = Str(d, "auto_args", "");
+                s.AutoName = Str(d, "auto_name", "");
                 s.Port = Int(d, "port", s.Port);
                 if (s.Port < 1 || s.Port > 65535) s.Port = 1080;
                 s.SetSystemProxy = Bool(d, "set_system_proxy", s.SetSystemProxy);
+                s.UseDoh = Bool(d, "use_doh", s.UseDoh);
                 s.AutoConnect = Bool(d, "auto_connect", s.AutoConnect);
                 s.CloseToTray = Bool(d, "close_to_tray", s.CloseToTray);
+                s.FirstRunDone = Bool(d, "first_run_done", false);
                 s.ProxySaved = Bool(d, "proxy_saved", false);
-                s.SavedPort = Int(d, "saved_port", 0);
                 s.Saved.Flags = Int(d, "saved_flags", Native.PROXY_TYPE_DIRECT);
                 s.Saved.Server = Str(d, "saved_server", "");
                 s.Saved.Bypass = Str(d, "saved_bypass", "");
@@ -69,12 +86,15 @@ namespace ByeDPI.Windows
                     .Append(Convert.ToString(v, CultureInfo.InvariantCulture).Replace("\r", " ").Replace("\n", " ")).Append("\r\n");
                 W("preset", Preset);
                 W("custom_args", CustomArgs);
+                W("auto_args", AutoArgs);
+                W("auto_name", AutoName);
                 W("port", Port);
                 W("set_system_proxy", SetSystemProxy ? 1 : 0);
+                W("use_doh", UseDoh ? 1 : 0);
                 W("auto_connect", AutoConnect ? 1 : 0);
                 W("close_to_tray", CloseToTray ? 1 : 0);
+                W("first_run_done", FirstRunDone ? 1 : 0);
                 W("proxy_saved", ProxySaved ? 1 : 0);
-                W("saved_port", SavedPort);
                 W("saved_flags", Saved.Flags);
                 W("saved_server", Saved.Server);
                 W("saved_bypass", Saved.Bypass);
@@ -102,15 +122,16 @@ namespace ByeDPI.Windows
             get
             {
                 using (var k = Registry.CurrentUser.OpenSubKey(RunKey))
-                    return k?.GetValue(RunName) is string v && v.IndexOf(System.Windows.Forms.Application.ExecutablePath, StringComparison.OrdinalIgnoreCase) >= 0;
+                    return k?.GetValue(RunName) is string v && v.Length > 0;
             }
-            set
+        }
+
+        public static void SetStartWithWindows(bool on, string exe)
+        {
+            using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
             {
-                using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
-                {
-                    if (value) k.SetValue(RunName, "\"" + System.Windows.Forms.Application.ExecutablePath + "\" --tray");
-                    else k.DeleteValue(RunName, false);
-                }
+                if (on) k.SetValue(RunName, "\"" + (exe ?? System.Windows.Forms.Application.ExecutablePath) + "\" --tray");
+                else k.DeleteValue(RunName, false);
             }
         }
     }
@@ -126,11 +147,21 @@ namespace ByeDPI.Windows
         // Same presets as the Android app (res/values/arrays.xml).
         public static readonly Preset[] All =
         {
-            new Preset("Genel (önerilen)", "General (recommended)", "--split 1 --disorder 3+s --mod-http=h,d --auto=torst --tlsrec 1+s"),
+            new Preset("Genel", "General", "--split 1 --disorder 3+s --mod-http=h,d --auto=torst --tlsrec 1+s"),
             new Preset("Türk Telekom / Kablonet", "Türk Telekom / Kablonet", "--fake 1+s --ttl 4 --split 1 --disorder 3+s --auto=torst --tlsrec 1+s"),
             new Preset("Turkcell Superonline", "Turkcell Superonline", "--fake 1+s --ttl 3 --fake-sni www.google.com --fake-tls-mod rand --auto=torst --tlsrec 1+s"),
             new Preset("Superonline (TTL'siz)", "Superonline (no TTL)", "--split 2 --disorder 3+s --mod-http=h,d --auto=torst --tlsrec 1+s"),
             new Preset("Vodafone / Mobil", "Vodafone / Mobile", "--split 2 --disorder 1+s --auto=torst --tlsrec 1+s"),
+        };
+
+        // Extra candidates the automatic scan also tries.
+        public static readonly string[] Extra =
+        {
+            "--disorder 1 --auto=torst --tlsrec 1+s",
+            "--split 1+s --disorder 3+s --tlsrec 3+s --auto=torst",
+            "--oob 1 --auto=torst --tlsrec 1+s",
+            "--fake -1 --ttl 8 --auto=torst --tlsrec 1+s",
+            "--tlsrec 1+s --split 1+s",
         };
     }
 }

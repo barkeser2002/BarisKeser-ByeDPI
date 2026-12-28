@@ -62,7 +62,7 @@ namespace ByeDPI.Windows
             if (connected)
                 using (var p = new Pen(Theme.Line, 1.5f)) g.DrawEllipse(p, inner);
 
-            if (Focused)
+            if (Focused && ShowFocusCues)
                 using (var p = new Pen(Theme.Brass, 2f) { DashStyle = DashStyle.Dot })
                     g.DrawEllipse(p, Rectangle.Inflate(inner, 4, 4));
 

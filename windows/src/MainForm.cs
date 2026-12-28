@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
-using System.IO;
+using System.Linq;
 using System.Reflection;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace ByeDPI.Windows
@@ -13,16 +15,18 @@ namespace ByeDPI.Windows
 
         private readonly AppSettings settings;
         private readonly Engine engine = new Engine();
+        private readonly Doh dns = new Doh();
+        private readonly LocalProxy relay;
         private readonly bool startHidden;
-        private bool exiting;
-        private bool loading = true;
+        private bool exiting, loading = true, busy, scanning;
 
         private ConnectButton connectBtn;
         private Label statusLbl, addrLbl, hintLbl;
+        private LinkLabel rescanLink;
         private ComboBox presetBox;
         private TextBox argsBox, logBox;
         private NumericUpDown portBox;
-        private CheckBox proxyChk, bootChk, autoChk, trayChk;
+        private CheckBox proxyChk, dohChk, bootChk, autoChk, trayChk;
         private NotifyIcon tray;
         private ToolStripMenuItem trayToggle;
 
@@ -30,6 +34,8 @@ namespace ByeDPI.Windows
         {
             this.settings = settings;
             this.startHidden = startHidden;
+            relay = new LocalProxy(dns);
+            dns.Enabled = settings.UseDoh;
 
             Text = "ByeDPI";
             Icon = LoadIcon();
@@ -41,7 +47,7 @@ namespace ByeDPI.Windows
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleDimensions = new SizeF(96f, 96f);
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(440, 760);
+            ClientSize = new Size(440, 780);
 
             BuildUi();
             BuildTray();
@@ -51,12 +57,14 @@ namespace ByeDPI.Windows
             engine.Output += line => UiLog(line);
             engine.Crashed += code => BeginInvokeSafe(() =>
             {
+                relay.Stop();
                 RestoreProxy();
                 UpdateState();
                 ShowError(string.Format(S.EngineStopped, code));
             });
 
             if (!string.IsNullOrEmpty(startupNote)) Log(startupNote);
+            if (!settings.FirstRunDone) { settings.FirstRunDone = true; settings.Save(); }
             UpdateState();
         }
 
@@ -64,34 +72,26 @@ namespace ByeDPI.Windows
 
         private void BuildUi()
         {
-            var wordmark = new PictureBox
+            Controls.Add(new PictureBox
             {
                 Image = LoadImage("ByeDPI.wordmark.png"),
                 SizeMode = PictureBoxSizeMode.Zoom,
                 Location = new Point(20, 16),
                 Size = new Size(124, 44),
                 BackColor = Color.Transparent,
-            };
-            Controls.Add(wordmark);
+            });
 
-            var status = new Label
+            Controls.Add(new Label
             {
                 Text = S.StatusLabel,
                 ForeColor = Theme.Brass,
                 Font = new Font("Segoe UI Semibold", 8f),
                 AutoSize = true,
                 Location = new Point(22, 74),
-            };
-            Controls.Add(status);
-            Controls.Add(new Panel { BackColor = Theme.Brass, Location = new Point(160, 82), Size = new Size(258, 1) });
+            });
+            Controls.Add(new Panel { BackColor = Theme.Brass, Location = new Point(170, 82), Size = new Size(250, 1) });
 
-            connectBtn = new ConnectButton
-            {
-                Location = new Point(110, 98),
-                Size = new Size(220, 220),
-                Text = S.Connect,
-                BackColor = Theme.Bg,
-            };
+            connectBtn = new ConnectButton { Location = new Point(110, 98), Size = new Size(220, 220), Text = S.Connect, BackColor = Theme.Bg };
             connectBtn.Click += (s, e) => Toggle();
             Controls.Add(connectBtn);
 
@@ -114,16 +114,23 @@ namespace ByeDPI.Windows
             };
             Controls.Add(addrLbl);
 
-            // Settings card
-            var card = new Panel
-            {
-                Location = new Point(16, 384),
-                Size = new Size(408, 250),
-                BackColor = Theme.Surface,
-            };
+            var card = new Panel { Location = new Point(16, 382), Size = new Size(408, 278), BackColor = Theme.Surface };
             Controls.Add(card);
 
             card.Controls.Add(new Label { Text = S.Strategy, Location = new Point(12, 12), AutoSize = true, ForeColor = Theme.Muted });
+            rescanLink = new LinkLabel
+            {
+                Text = S.Rescan,
+                Location = new Point(180, 12),
+                Size = new Size(112, 18),
+                TextAlign = ContentAlignment.TopRight,
+                LinkColor = Theme.Brass,
+                ActiveLinkColor = Theme.Red,
+                VisitedLinkColor = Theme.Brass,
+            };
+            rescanLink.LinkClicked += async (s, e) => await RescanAsync(force: true);
+            card.Controls.Add(rescanLink);
+
             presetBox = new ComboBox
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
@@ -133,6 +140,7 @@ namespace ByeDPI.Windows
                 BackColor = Theme.Surface2,
                 ForeColor = Theme.Text,
             };
+            presetBox.Items.Add(S.Auto);
             foreach (var p in Presets.All) presetBox.Items.Add(S.Tr ? p.NameTr : p.NameEn);
             presetBox.Items.Add(S.Custom);
             presetBox.SelectedIndexChanged += (s, e) => OnPresetChanged();
@@ -166,22 +174,31 @@ namespace ByeDPI.Windows
             card.Controls.Add(argsBox);
 
             proxyChk = Check(S.SetProxy, 122, card);
-            proxyChk.CheckedChanged += (s, e) => { if (!loading) { settings.SetSystemProxy = proxyChk.Checked; settings.Save(); ApplyProxyChoiceLive(); UpdateState(); } };
-            bootChk = Check(S.StartWithWindows, 150, card);
+            proxyChk.CheckedChanged += (s, e) =>
+            {
+                if (loading) return;
+                settings.SetSystemProxy = proxyChk.Checked;
+                settings.Save();
+                if (engine.Running) { if (settings.SetSystemProxy) ApplyProxy(settings.Port); else RestoreProxy(); }
+                UpdateState();
+            };
+            dohChk = Check(S.UseDoh, 150, card);
+            dohChk.CheckedChanged += (s, e) => { if (!loading) { settings.UseDoh = dns.Enabled = dohChk.Checked; settings.Save(); } };
+            bootChk = Check(S.StartWithWindows, 178, card);
             bootChk.CheckedChanged += (s, e) =>
             {
                 if (loading) return;
-                try { AppSettings.StartWithWindows = bootChk.Checked; }
+                try { AppSettings.SetStartWithWindows(bootChk.Checked, null); }
                 catch (Exception ex) { ShowError(ex.Message); }
             };
-            autoChk = Check(S.AutoConnect, 178, card);
+            autoChk = Check(S.AutoConnect, 206, card);
             autoChk.CheckedChanged += (s, e) => { if (!loading) { settings.AutoConnect = autoChk.Checked; settings.Save(); } };
-            trayChk = Check(S.CloseToTray, 206, card);
+            trayChk = Check(S.CloseToTray, 234, card);
             trayChk.CheckedChanged += (s, e) => { if (!loading) { settings.CloseToTray = trayChk.Checked; settings.Save(); } };
 
             hintLbl = new Label
             {
-                Location = new Point(18, 640),
+                Location = new Point(18, 666),
                 Size = new Size(404, 34),
                 ForeColor = Theme.Muted,
                 Font = new Font("Segoe UI", 8.25f),
@@ -192,9 +209,9 @@ namespace ByeDPI.Windows
             {
                 Multiline = true,
                 ReadOnly = true,
-                ScrollBars = ScrollBars.Vertical,
-                Location = new Point(16, 678),
-                Size = new Size(408, 52),
+                ScrollBars = ScrollBars.None,
+                Location = new Point(16, 702),
+                Size = new Size(408, 50),
                 BackColor = Theme.Surface,
                 ForeColor = Theme.Muted,
                 BorderStyle = BorderStyle.None,
@@ -204,8 +221,8 @@ namespace ByeDPI.Windows
 
             var footer = new LinkLabel
             {
-                Text = "ByeDPI " + Version() + " · GitHub",
-                Location = new Point(16, 736),
+                Text = "ByeDPI " + Installer.Version + " · GitHub",
+                Location = new Point(16, 756),
                 Size = new Size(408, 18),
                 TextAlign = ContentAlignment.MiddleCenter,
                 LinkColor = Theme.Brass,
@@ -219,14 +236,7 @@ namespace ByeDPI.Windows
 
         private static CheckBox Check(string text, int y, Control parent)
         {
-            var c = new CheckBox
-            {
-                Text = text,
-                Location = new Point(12, y),
-                Size = new Size(384, 24),
-                ForeColor = Theme.Text,
-                FlatStyle = FlatStyle.Flat,
-            };
+            var c = new CheckBox { Text = text, Location = new Point(12, y), Size = new Size(384, 24), ForeColor = Theme.Text, FlatStyle = FlatStyle.Flat };
             c.FlatAppearance.BorderColor = Theme.Line;
             c.FlatAppearance.CheckedBackColor = Theme.Red;
             parent.Controls.Add(c);
@@ -245,13 +255,20 @@ namespace ByeDPI.Windows
             tray.DoubleClick += (s, e) => ShowFromTray();
         }
 
+        private static int ToCombo(int preset) =>
+            preset == AppSettings.AutoPreset ? 0 : preset == AppSettings.CustomPreset ? Presets.All.Length + 1 : preset + 1;
+
+        private static int FromCombo(int index) =>
+            index == 0 ? AppSettings.AutoPreset : index == Presets.All.Length + 1 ? AppSettings.CustomPreset : index - 1;
+
         private void LoadSettingsIntoUi()
         {
-            presetBox.SelectedIndex = settings.Preset < 0 ? Presets.All.Length : settings.Preset;
+            presetBox.SelectedIndex = ToCombo(settings.Preset);
             argsBox.Text = settings.Args;
-            argsBox.ReadOnly = settings.Preset >= 0;
+            argsBox.ReadOnly = settings.Preset != AppSettings.CustomPreset;
             portBox.Value = settings.Port;
             proxyChk.Checked = settings.SetSystemProxy;
+            dohChk.Checked = settings.UseDoh;
             try { bootChk.Checked = AppSettings.StartWithWindows; } catch { }
             autoChk.Checked = settings.AutoConnect;
             trayChk.Checked = settings.CloseToTray;
@@ -260,23 +277,16 @@ namespace ByeDPI.Windows
         private void OnPresetChanged()
         {
             if (loading) return;
-            int i = presetBox.SelectedIndex;
-            bool custom = i >= Presets.All.Length;
+            settings.Preset = FromCombo(presetBox.SelectedIndex);
             loading = true;
-            if (custom)
-            {
-                settings.Preset = -1;
-                argsBox.Text = settings.CustomArgs;
-            }
-            else
-            {
-                settings.Preset = i;
-                argsBox.Text = Presets.All[i].Args;
-            }
-            argsBox.ReadOnly = !custom;
+            argsBox.Text = settings.Args;
+            argsBox.ReadOnly = settings.Preset != AppSettings.CustomPreset;
             loading = false;
             settings.Save();
-            RestartIfRunning();
+            UpdateState();
+            if (settings.Preset == AppSettings.AutoPreset && string.IsNullOrEmpty(settings.AutoArgs) && engine.Running)
+                _ = RescanAsync(force: true);
+            else RestartIfRunning();
         }
 
         private void OnArgsEdited()
@@ -290,31 +300,64 @@ namespace ByeDPI.Windows
 
         private void Toggle()
         {
+            if (busy) return;
             if (engine.Running) Disconnect();
-            else Connect();
+            else _ = ConnectAsync();
         }
 
-        private void Connect()
+        private async Task ConnectAsync()
         {
-            if (engine.Running) return;
-            if (!File.Exists(Engine.ExePath)) { ShowError(S.MissingEngine); return; }
+            if (busy || engine.Running) return;
             int port = settings.Port;
             if (!Engine.PortFree(port)) { ShowError(string.Format(S.PortBusy, port)); return; }
+
+            busy = true;
+            bool scannedNow = false;
             try
             {
-                engine.Start(port, settings.Args);
+                // First connect in automatic mode: find the strategy before connecting.
+                if (settings.Preset == AppSettings.AutoPreset && string.IsNullOrEmpty(settings.AutoArgs))
+                {
+                    await RescanAsync(force: false);
+                    scannedNow = true;
+                }
+
+                if (!StartEngine(port)) return;
+            }
+            finally
+            {
+                busy = false;
+                UpdateState();
+            }
+
+            // Automatic mode with a saved result: re-check in the background, since the network
+            // (and so the best strategy) may have changed since the last scan.
+            if (settings.Preset == AppSettings.AutoPreset && !scanning && !scannedNow && engine.Running)
+                _ = RescanAsync(force: false, background: true);
+        }
+
+        private bool StartEngine(int port)
+        {
+            int enginePort = Engine.FreePort();
+            try
+            {
+                engine.Start(enginePort, settings.Args);
+                relay.Start(port, enginePort);
             }
             catch (Exception ex)
             {
+                engine.Stop();
+                relay.Stop();
                 ShowError(ex.Message);
-                return;
+                return false;
             }
             if (settings.SetSystemProxy) ApplyProxy(port);
-            UpdateState();
+            return true;
         }
 
         private void Disconnect()
         {
+            relay.Stop();
             engine.Stop();
             RestoreProxy();
             UpdateState();
@@ -323,15 +366,55 @@ namespace ByeDPI.Windows
         private void RestartIfRunning()
         {
             if (!engine.Running) return;
+            relay.Stop();
             engine.Stop();
-            Connect();
+            StartEngine(settings.Port);
+            UpdateState();
         }
 
-        private void ApplyProxyChoiceLive()
+        /// <summary>Runs the automatic strategy scan and switches to the best result.</summary>
+        private async Task RescanAsync(bool force, bool background = false)
         {
-            if (!engine.Running) return;
-            if (settings.SetSystemProxy) ApplyProxy(settings.Port);
-            else RestoreProxy();
+            if (scanning) return;
+            scanning = true;
+            if (!background) UpdateState();
+            try
+            {
+                Log(S.ScanningLong);
+                List<StrategyScore> scores = await AutoStrategy.ScanAsync(dns, l => UiLog(l));
+                var best = scores.FirstOrDefault(s => s.Passed > 0);
+                if (best == null)
+                {
+                    Log(S.AutoNone);
+                    if (!background) tray.ShowBalloonTip(4000, "ByeDPI", S.AutoNone, ToolTipIcon.Warning);
+                    return;
+                }
+
+                var current = scores.FirstOrDefault(s => s.Args == settings.AutoArgs);
+                bool better = current == null || best.Passed > current.Passed;
+                if (force || string.IsNullOrEmpty(settings.AutoArgs) || better)
+                {
+                    bool changed = settings.AutoArgs != best.Args;
+                    settings.AutoArgs = best.Args;
+                    settings.AutoName = best.Name;
+                    settings.Save();
+                    string msg = string.Format(S.AutoFound, best.Name, best.Passed, best.Total);
+                    Log(msg);
+                    if (settings.Preset == AppSettings.AutoPreset)
+                    {
+                        loading = true;
+                        argsBox.Text = settings.Args;
+                        loading = false;
+                        if (changed && engine.Running) RestartIfRunning();
+                    }
+                }
+            }
+            catch (Exception ex) { Log("! " + ex.Message); }
+            finally
+            {
+                scanning = false;
+                UpdateState();
+            }
         }
 
         private void ApplyProxy(int port)
@@ -340,10 +423,9 @@ namespace ByeDPI.Windows
             {
                 settings.Saved = SystemProxy.Query();
                 settings.ProxySaved = true;
+                settings.Save();
             }
-            settings.SavedPort = port;
-            settings.Save();
-            if (!SystemProxy.Apply(port)) Log("InternetSetOption failed");
+            if (!SystemProxy.Apply(port)) Log("! InternetSetOption");
         }
 
         private void RestoreProxy()
@@ -357,15 +439,24 @@ namespace ByeDPI.Windows
         private void UpdateState()
         {
             bool on = engine.Running;
+            bool wait = busy || (scanning && !on);
             connectBtn.Connected = on;
-            connectBtn.Text = on ? S.Disconnect : S.Connect;
-            statusLbl.Text = "● " + (on ? S.Connected : S.Disconnected);
-            statusLbl.ForeColor = on ? Theme.Green : Theme.Muted;
+            connectBtn.Text = wait ? S.Scanning : on ? S.Disconnect : S.Connect;
+            statusLbl.Text = "● " + (wait ? S.ScanningLong : on ? S.Connected : S.Disconnected);
+            statusLbl.ForeColor = on ? Theme.Green : wait ? Theme.Brass : Theme.Muted;
             addrLbl.Text = "127.0.0.1:" + settings.Port;
-            portBox.Enabled = !on;
-            hintLbl.Text = settings.SetSystemProxy ? S.DnsHint : string.Format(S.ProxyOff, settings.Port);
+            portBox.Enabled = !on && !busy;
+            rescanLink.Visible = settings.Preset == AppSettings.AutoPreset;
+            rescanLink.Enabled = !scanning;
+
+            if (!settings.SetSystemProxy) hintLbl.Text = string.Format(S.ProxyOff, settings.Port);
+            else if (settings.Preset == AppSettings.AutoPreset)
+                hintLbl.Text = string.IsNullOrEmpty(settings.AutoName) ? S.AutoPending : S.Strategy + ": " + settings.AutoName;
+            else hintLbl.Text = "";
+
             trayToggle.Text = on ? S.Disconnect : S.Connect;
-            tray.Text = "ByeDPI · " + (on ? S.Connected : S.Disconnected);
+            string t = "ByeDPI · " + (on ? S.Connected : S.Disconnected);
+            tray.Text = t.Length > 63 ? t.Substring(0, 63) : t;
         }
 
         // ---------------- Window / tray lifecycle ----------------
@@ -383,7 +474,7 @@ namespace ByeDPI.Windows
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            if (settings.AutoConnect) BeginInvoke(new Action(Connect));
+            if (settings.AutoConnect) BeginInvoke(new Action(() => { _ = ConnectAsync(); }));
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -401,12 +492,13 @@ namespace ByeDPI.Windows
 
         private void Shutdown()
         {
+            relay.Stop();
             engine.Stop();
             RestoreProxy();
             tray.Visible = false;
         }
 
-        private void ExitApp()
+        public void ExitApp()
         {
             exiting = true;
             Close();
@@ -418,6 +510,8 @@ namespace ByeDPI.Windows
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             Activate();
         }
+
+        public void NotifyInstalled() => tray.ShowBalloonTip(3000, "ByeDPI", S.Installed, ToolTipIcon.Info);
 
         // ---------------- helpers ----------------
 
@@ -441,12 +535,6 @@ namespace ByeDPI.Windows
             else tray.ShowBalloonTip(4000, "ByeDPI", msg, ToolTipIcon.Warning);
         }
 
-        private static string Version()
-        {
-            var v = Assembly.GetExecutingAssembly().GetName().Version;
-            return v.Major + "." + v.Minor + "." + v.Build;
-        }
-
         private static Image LoadImage(string name)
         {
             using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
@@ -461,7 +549,7 @@ namespace ByeDPI.Windows
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { engine.Dispose(); tray?.Dispose(); }
+            if (disposing) { relay.Stop(); engine.Dispose(); tray?.Dispose(); }
             base.Dispose(disposing);
         }
     }

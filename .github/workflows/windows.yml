@@ -51,34 +51,37 @@ jobs:
           make clean || true
           make windows CC=gcc WIN_LDFLAGS="-lws2_32 -lmswsock -static -s"
           ./ciadpi.exe --version
+          cp ciadpi.exe ../../../../../windows/src/ciadpi.exe
 
-      - name: Build app (ByeDPI.exe)
+      - name: Build ByeDPI.exe (engine embedded)
         shell: bash
         run: dotnet build windows/src/ByeDPI.csproj -c Release -nologo -p:Version=${{ steps.ver.outputs.version }}
+
+      - name: Smoke test (engine runs from the single exe)
+        shell: pwsh
+        run: |
+          $exe = "windows/src/bin/Release/net48/ByeDPI.exe"
+          if (-not (Select-String -Path $exe -Pattern "ByeDPI.ciadpi.exe" -SimpleMatch -Quiet)) { throw "engine not embedded" }
+          (Get-Item $exe).Length
 
       - name: Package
         id: pkg
         shell: bash
         run: |
           V="${{ steps.ver.outputs.version }}"
-          OUT="ByeDPI-Windows-$V"
-          mkdir -p "dist/$OUT"
-          cp windows/src/bin/Release/net48/ByeDPI.exe "dist/$OUT/"
-          cp app/src/main/cpp/byedpi/ciadpi.exe "dist/$OUT/"
-          cp windows/README.txt "dist/$OUT/README.txt"
-          cp app/src/main/cpp/byedpi/LICENSE "dist/$OUT/LICENSE-byedpi.txt"
-          cp LICENSE "dist/$OUT/LICENSE.txt" 2>/dev/null || true
-          (cd dist && 7z a -tzip "$OUT.zip" "$OUT" > /dev/null)
-          (cd dist && sha256sum "$OUT.zip" > "$OUT.zip.sha256")
-          echo "zip=dist/$OUT.zip" >> "$GITHUB_OUTPUT"
-          echo "name=$OUT" >> "$GITHUB_OUTPUT"
+          NAME="ByeDPI-Setup-$V.exe"
+          mkdir -p dist
+          cp windows/src/bin/Release/net48/ByeDPI.exe "dist/$NAME"
+          (cd dist && sha256sum "$NAME" > "$NAME.sha256")
+          echo "exe=dist/$NAME" >> "$GITHUB_OUTPUT"
+          echo "name=ByeDPI-Setup-$V" >> "$GITHUB_OUTPUT"
           ls -la dist
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.pkg.outputs.name }}
-          path: dist/*.zip*
+          path: dist/*
 
       - name: Publish GitHub release
         if: startsWith(github.ref, 'refs/tags/win-v')
@@ -88,15 +91,21 @@ jobs:
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
           V="${{ steps.ver.outputs.version }}"
+          ENGINE="$(app/src/main/cpp/byedpi/ciadpi.exe --version)"
           cat > notes.md <<EOF
-          ByeDPI for Windows $V
+          ## ByeDPI for Windows $V
 
-          **TR:** ZIP'i indirip bir klasöre çıkarın ve ByeDPI.exe'yi çalıştırın. Bağlan'a basınca Windows proxy ayarı otomatik yapılır; Bağlantıyı kes ya da Çıkış eski ayarı geri getirir. Kurulum ve yönetici izni gerekmez.
+          **Türkçe:** \`ByeDPI-Setup-$V.exe\` dosyasını indirip çalıştırın, "Evet" deyin. Gerisini uygulama yapar:
+          - Kurulum tek exe, yönetici izni istemez. Başlat menüsüne ve masaüstüne kısayol ekler, Windows ile birlikte açılır.
+          - Sağlayıcınızda çalışan stratejiyi kendisi bulur (Discord, Roblox, Wattpad, YouTube ile test eder).
+          - DNS engelini dahili şifreli DNS (DoH) ile aşar; Windows DNS ayarına dokunmaz.
+          - Windows proxy ayarını kendisi yapar; kapatınca eski hâline getirir. Edge, Chrome, Firefox ve diğer uygulamalar otomatik kullanır.
+          - Kaldırmak için: Ayarlar → Uygulamalar → ByeDPI → Kaldır.
+          - SmartScreen uyarısı çıkarsa: "Ek bilgi" → "Yine de çalıştır".
 
-          **EN:** Download the ZIP, extract it to a folder and run ByeDPI.exe. Connect sets the Windows proxy automatically; Disconnect or Exit puts the old setting back. No installer and no admin rights needed.
+          **English:** Download and run \`ByeDPI-Setup-$V.exe\`, answer "Yes", and the app does the rest: per-user install with no admin rights, automatic strategy detection, built-in encrypted DNS (DoH), and automatic Windows proxy setup that is undone on exit. Uninstall from Settings → Apps.
 
-          - Windows 10 / 11, x64
-          - Engine: ByeDPI (ciadpi) $(app/src/main/cpp/byedpi/ciadpi.exe --version)
+          Windows 10 / 11 (x64). Engine: ByeDPI (ciadpi) $ENGINE.
           EOF
-          gh release create "$TAG" ${{ steps.pkg.outputs.zip }} ${{ steps.pkg.outputs.zip }}.sha256 \
+          gh release create "$TAG" "${{ steps.pkg.outputs.exe }}" "${{ steps.pkg.outputs.exe }}.sha256" \
             --title "ByeDPI Windows $V" --notes-file notes.md --latest=false

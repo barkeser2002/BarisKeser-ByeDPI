@@ -36,6 +36,16 @@ Gizlilik politikası: [docs/index.html](https://barkeser2002.github.io/BarisKese
 2. Uygulamayı URL ile ekle:
    `https://github.com/barkeser2002/BarisKeser-ByeDPI`
 
+### Windows (PC)
+
+[Releases](https://github.com/barkeser2002/BarisKeser-ByeDPI/releases) sayfasından `win-v` ile başlayan
+sürümdeki `ByeDPI-Setup-x.y.z.exe` dosyasını indirip çalıştırın ve "Evet" deyin. Tek exe, yönetici izni istemez.
+
+- Sağlayıcınızda çalışan stratejiyi kendisi bulur, DNS engelini dahili şifreli DNS (DoH) ile aşar.
+- Windows proxy ayarını kendisi yapar, kapatınca geri alır. Edge, Chrome ve Firefox otomatik kullanır.
+- Windows ile birlikte bildirim alanında açılır ve bağlanır.
+- Kaldırma: Ayarlar → Uygulamalar → ByeDPI. Kaynak kodu: [`windows/`](windows/).
+
 ## Türkiye presetleri
 
 **Ayarlar → Türkiye Preseti (ISP)** menüsünden operatörünü seç. Varsayılan **Genel** profili doğrulanmış çalışan bir stratejidir; operatöründe bir site yavaş veya engelliyse ISP'ye özel presetleri dene. Bunlar, komut satırı düzenleyicide daha da ince ayar yapabileceğin bir ByeDPI komut satırı yazar.

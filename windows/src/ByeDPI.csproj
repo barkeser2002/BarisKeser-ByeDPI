@@ -23,6 +23,8 @@
   <ItemGroup>
     <EmbeddedResource Include="wordmark.png" LogicalName="ByeDPI.wordmark.png" />
     <EmbeddedResource Include="app.ico" LogicalName="ByeDPI.app.ico" />
+    <!-- The engine is built by CI (MinGW-w64) and copied here before dotnet build. -->
+    <EmbeddedResource Include="ciadpi.exe" LogicalName="ByeDPI.ciadpi.exe" Condition="Exists('ciadpi.exe')" />
   </ItemGroup>
 
   <ItemGroup>
