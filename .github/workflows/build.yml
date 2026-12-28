@@ -3,6 +3,9 @@ name: Build APK
 on:
   pull_request:
     branches: [ master ]
+    paths-ignore:
+      - 'windows/**'
+      - '.github/workflows/windows.yml'
   workflow_dispatch:
 
 jobs:
